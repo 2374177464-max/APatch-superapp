@@ -14,6 +14,9 @@
 -dontwarn java.beans.IntrospectionException
 -dontwarn java.beans.PropertyDescriptor
 
+# Module ZIP handling supports XZ; Commons Compress also references optional Zstandard.
+-dontwarn com.github.luben.zstd.ZstdInputStream
+
 # Keep ini4j Service Provider Interface
 -keep,allowobfuscation,allowoptimization class org.ini4j.spi.** { *; }
 
@@ -35,3 +38,10 @@
 -allowaccessmodification
 -overloadaggressively
 -renamesourcefileattribute SourceFile
+
+# APatchCli.refresh() resets libsu's MainShell singleton fields via reflection.
+-keepclassmembers class com.topjohnwu.superuser.internal.MainShell {
+    private static com.topjohnwu.superuser.internal.ShellImpl[] mainShell;
+    private static boolean isInitMain;
+    private static com.topjohnwu.superuser.internal.BuilderImpl mainBuilder;
+}
