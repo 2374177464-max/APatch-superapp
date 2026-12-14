@@ -18,8 +18,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import androidx.activity.OnBackPressedCallback
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
@@ -27,7 +27,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import me.bmax.apatch.ui.theme.apatch.APatchTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,25 +47,27 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import me.bmax.apatch.APApplication
-import me.bmax.apatch.data.AppRepository
 import me.bmax.apatch.ui.component.loadingindicator.LoadingIndicator
 import me.bmax.apatch.ui.theme.APatchAppTheme
+import me.bmax.apatch.ui.theme.apatch.APatchTheme
 import me.bmax.apatch.ui.theme.readAppThemeSettings
 import me.bmax.apatch.ui.webui.AppIconUtil
 import me.bmax.apatch.ui.webui.HandleWebUIEventAPatch
 import me.bmax.apatch.ui.webui.HandleWebUIEventMiuix
 import me.bmax.apatch.ui.webui.Insets
 import me.bmax.apatch.ui.webui.SuFilePathHandler
+import me.bmax.apatch.ui.webui.WebUIDownloadInterface
 import me.bmax.apatch.ui.webui.WebUIEvent
 import me.bmax.apatch.ui.webui.WebViewInterface
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 
 @SuppressLint("SetJavaScriptEnabled")
 class WebUIActivity : ComponentActivity() {
     private lateinit var webViewInterface: WebViewInterface
+    private var downloadInterface: WebUIDownloadInterface? = null
     private var webView: WebView? = null
     private lateinit var container: FrameLayout
     private lateinit var insets: Insets
@@ -85,6 +86,11 @@ class WebUIActivity : ComponentActivity() {
         // every opened WebUI leaks a root shell process.
         suFilePathHandler?.close()
         suFilePathHandler = null
+        if (::webViewInterface.isInitialized) {
+            webViewInterface.destroy()
+        }
+        downloadInterface?.destroy()
+        downloadInterface = null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,7 +123,9 @@ class WebUIActivity : ComponentActivity() {
                     UiMode.APatch -> APatchTheme.colors.background
                 }
                 Box(
-                    modifier = Modifier.fillMaxSize().background(background)
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(background)
                 ) {
                     if (isLoading) {
                         Box(
@@ -164,9 +172,6 @@ class WebUIActivity : ComponentActivity() {
         }
 
         lifecycleScope.launch {
-            if (AppRepository.apps.value.isEmpty()) {
-                AppRepository.fetchAppList()
-            }
             setupWebView()
         }
 
@@ -220,6 +225,7 @@ class WebUIActivity : ComponentActivity() {
         val density = resources.displayMetrics.density
         ViewCompat.setOnApplyWindowInsetsListener(container) { view, windowInsets ->
             val inset = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
             insets = Insets(
                 top = (inset.top / density).toInt(),
                 bottom = (inset.bottom / density).toInt(),
@@ -227,9 +233,9 @@ class WebUIActivity : ComponentActivity() {
                 right = (inset.right / density).toInt()
             )
             if (isInsetsEnabled) {
-                view.setPadding(0, 0, 0, 0)
+                view.setPadding(0, 0, 0, ime.bottom)
             } else {
-                view.setPadding(inset.left, inset.top, inset.right, inset.bottom)
+                view.setPadding(inset.left, inset.top, inset.right, maxOf(inset.bottom, ime.bottom))
             }
             insetsContinuation?.resumeWith(Result.success(Unit))
             insetsContinuation = null
@@ -292,6 +298,8 @@ class WebUIActivity : ComponentActivity() {
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 webCanGoBack = view?.canGoBack() == true
+                // Re-inject after in-page navigations; download.js guards against double injection.
+                view?.evaluateJavascript(loadDownloadJs(this@WebUIActivity), null)
                 super.doUpdateVisitedHistory(view, url, isReload)
             }
         }
@@ -302,7 +310,12 @@ class WebUIActivity : ComponentActivity() {
             settings.allowFileAccess = false
             settings.textZoom = (resources.configuration.fontScale * 100).toInt()
             webViewInterface = WebViewInterface(this@WebUIActivity, this)
+            val downloadInterface = WebUIDownloadInterface(this).also { downloadInterface = it }
             addJavascriptInterface(webViewInterface, "ksu")
+            addJavascriptInterface(downloadInterface, "ksu_download")
+            setDownloadListener { url, _, _, _, _ ->
+                downloadInterface.openExternal(url)
+            }
             setWebViewClient(webViewClient)
             // WebView is set up and visible; hide the loading indicator. It must
             // not stay stacked behind the transparent WebView or it would show
@@ -355,8 +368,13 @@ class WebUIActivity : ComponentActivity() {
                 }
             }
             loadUrl("https://mui.kernelsu.org/index.html")
+            evaluateJavascript(loadDownloadJs(this@WebUIActivity), null)
         }
     }
+
+    private fun loadDownloadJs(context: android.content.Context): String = runCatching {
+        context.assets.open("webview/download.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }.getOrDefault("")
 
     private fun dismissAlert() {
         (uiEvent as? WebUIEvent.ShowAlert)?.result?.confirm()

@@ -14,18 +14,27 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.ShellUtils
 import com.topjohnwu.superuser.internal.UiThreadHandler
+import kotlinx.coroutines.runBlocking
+import me.bmax.apatch.data.AppInfo
 import me.bmax.apatch.data.AppRepository
 import me.bmax.apatch.ui.WebUIActivity
+import me.bmax.apatch.ui.webui.file.KsuIO
+import me.bmax.apatch.ui.webui.pm.KsuPm
 import me.bmax.apatch.util.createRootShell
 import me.bmax.apatch.util.withNewRootShell
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CompletableFuture
 
+/** Loads the app list on first use so opening a WebUI does not block on a full scan. */
+internal fun webUIApps(): List<AppInfo> = runBlocking {
+    if (AppRepository.loadApps(useCache = true).isSuccess) AppRepository.apps.value else emptyList()
+}
+
 class WebViewInterface(val context: Context, private val webView: WebView) {
     @JavascriptInterface
     fun exec(cmd: String): String {
-        return withNewRootShell { ShellUtils.fastCmd(this, cmd) }
+        return withNewRootShell(true) { ShellUtils.fastCmd(this, cmd) }
     }
 
     @JavascriptInterface
@@ -58,7 +67,7 @@ class WebViewInterface(val context: Context, private val webView: WebView) {
         processOptions(finalCommand, options)
         finalCommand.append(cmd)
 
-        val result = withNewRootShell {
+        val result = withNewRootShell(true) {
             newJob().add(finalCommand.toString()).to(ArrayList(), ArrayList()).exec()
         }
         val stdout = result.out.joinToString(separator = "\n")
@@ -92,7 +101,7 @@ class WebViewInterface(val context: Context, private val webView: WebView) {
             finalCommand.append(command)
         }
 
-        val shell = createRootShell()
+        val shell = createRootShell(true)
 
         val emitData = fun(name: String, data: String) {
             val jsCode = "javascript: (function() { try { ${callbackFunc}.${name}.emit('data', ${
@@ -131,7 +140,7 @@ class WebViewInterface(val context: Context, private val webView: WebView) {
 
         completableFuture.thenAccept { result ->
             val emitExitCode =
-                "javascript: (function() { try { ${callbackFunc}.emit('exit', ${result.code}); } catch(e) { console.error(`emitExit error: \${e}`); } })();"
+                $$"javascript: (function() { try { $${callbackFunc}.emit('exit', $${result.code}); } catch(e) { console.error(`emitExit error: ${e}`); } })();"
             webView.post {
                 webView.loadUrl(emitExitCode)
             }
@@ -182,9 +191,10 @@ class WebViewInterface(val context: Context, private val webView: WebView) {
         }
     }
 
+    @Deprecated("Use ksu.pm().listPackages() instead")
     @JavascriptInterface
     fun listPackages(type: String): String {
-        val apps = AppRepository.apps.value
+        val apps = webUIApps()
         val packageNames = apps
             .filter { appInfo ->
                 when (type.lowercase()) {
@@ -194,6 +204,7 @@ class WebViewInterface(val context: Context, private val webView: WebView) {
                 }
             }
             .map { it.packageName }
+            .distinct()
             .sorted()
 
         val jsonArray = JSONArray()
@@ -204,10 +215,21 @@ class WebViewInterface(val context: Context, private val webView: WebView) {
     }
 
     @JavascriptInterface
+    fun io(): KsuIO = KsuIO
+
+    @JavascriptInterface
+    fun pm(): KsuPm = KsuPm
+
+    fun destroy() {
+        KsuIO.destroy()
+    }
+
+    @Deprecated("Use ksu.pm().getPackagesInfo() instead")
+    @JavascriptInterface
     fun getPackagesInfo(packageNamesJson: String): String {
         val packageNames = JSONArray(packageNamesJson)
         val jsonArray = JSONArray()
-        val appMap = AppRepository.apps.value.associateBy { it.packageName }
+        val appMap = webUIApps().associateBy { it.packageName }
         for (i in 0 until packageNames.length()) {
             val pkgName = packageNames.getString(i)
             val appInfo = appMap[pkgName]

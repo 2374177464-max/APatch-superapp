@@ -137,6 +137,7 @@ android {
         resources {
             excludes += "**"
             merges += "META-INF/com/google/android/**"
+            merges += "org/commonmark/internal/util/entities.properties"
         }
     }
 
